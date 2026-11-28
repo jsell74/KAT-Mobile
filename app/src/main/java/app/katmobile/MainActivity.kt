@@ -62,14 +62,14 @@ class MainActivity:ComponentActivity(){
     private val receiver=object:BroadcastReceiver(){override fun onReceive(context:Context,intent:Intent){
         if(intent.action==permissionAction||intent.action==txPermissionAction){
             @Suppress("DEPRECATION")val device=intent.getParcelableExtra<android.hardware.usb.UsbDevice>(UsbManager.EXTRA_DEVICE)
-            if(device==null||!getSystemService(UsbManager::class.java).hasPermission(device)){Hub.pendingTx.set(null);Hub.notice.value="USB permission was not granted"}
+            if(device==null||!getSystemService(UsbManager::class.java).hasPermission(device)){Hub.pendingTx.set(null);Hub.error("USB","USB permission was not granted")}
             // Asked for a transmission: it goes out now (Hub.pendingTx); else reception starts.
             else RadioService.action(this@MainActivity,if(intent.action==txPermissionAction)"TX" else "START",device.deviceName)
         }
     }}
     private val notifications=registerForActivityResult(ActivityResultContracts.RequestPermission()){}
     override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);Hub.initialize(this)
-        if(!NativeDecoder.available)Hub.notice.value="The native KAT core could not be loaded. Only basic decoders are available; check the APK architecture."
+        if(!NativeDecoder.available)Hub.error("Core","The native KAT core could not be loaded. Only basic decoders are available; check the APK architecture.")
         val filter=IntentFilter().apply{addAction(permissionAction);addAction(txPermissionAction)}
         androidx.core.content.ContextCompat.registerReceiver(this,receiver,filter,androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         setContent{MaterialTheme(colorScheme=colors){App(::startRadio,::startDevice,deviceChoices,{deviceChoices.value=emptyList()},::startTransmit)}}
@@ -79,18 +79,19 @@ class MainActivity:ComponentActivity(){
         try{
             check(!Hub.offlineBusy.value){"Stop IQ file analysis first"}
             val manager=getSystemService(UsbManager::class.java);val devices=SdrDevices.devices(manager)
-            if(devices.isEmpty()){Hub.notice.value="No HackRF, RTL-SDR or Flipper Zero found. Connect it with a USB OTG cable and, if needed, a powered hub.";return}
+            if(devices.isEmpty()){Hub.error("USB","No HackRF, RTL-SDR or Flipper Zero found. Connect it with a USB OTG cable and, if needed, a powered hub.");return}
             if(devices.size==1)startDevice(devices.first()) else deviceChoices.value=devices
-        }catch(e:Exception){Hub.notice.value=e.message?:"USB is unavailable"}
+        }catch(e:Exception){Hub.error("USB",e.message?:"USB is unavailable",e)}
     }
     private fun startDevice(device:android.hardware.usb.UsbDevice){
         deviceChoices.value=emptyList()
         try{
             check(!Hub.offlineBusy.value){"Stop IQ file analysis first"}
             val manager=getSystemService(UsbManager::class.java)
+            DebugLog.info("USB","Start RX · ${SdrDevices.displayName(device)}")
             if(manager.hasPermission(device))RadioService.action(this,"START",device.deviceName)
             else manager.requestPermission(device,PendingIntent.getBroadcast(this,4,Intent(permissionAction).setPackage(packageName).putExtra(UsbManager.EXTRA_DEVICE,device),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-        }catch(e:Exception){Hub.notice.value=e.message?:"USB is unavailable"}
+        }catch(e:Exception){Hub.error("USB",e.message?:"USB is unavailable",e)}
     }
     /** Hand a transmission to the radio service; without USB access yet, Android asks, and it goes out once granted. */
     private fun startTransmit(request:Hub.TxRequest){
@@ -102,13 +103,14 @@ class MainActivity:ComponentActivity(){
             val device=SdrDevices.preferredTxDevice(manager)
             if(device==null){
                 val hasRtl=SdrDevices.devices(manager).any(SdrDevices::isRtlSdr)
-                Hub.notice.value=if(hasRtl)"RTL-SDR is receive-only. Connect a HackRF or a Flipper Zero (USB OTG) to transmit." else "No HackRF or Flipper Zero to transmit with. Connect one with a USB OTG cable and, if needed, a powered hub."
+                Hub.error("TX",if(hasRtl)"RTL-SDR is receive-only. Connect a HackRF or a Flipper Zero (USB OTG) to transmit." else "No HackRF or Flipper Zero to transmit with. Connect one with a USB OTG cable and, if needed, a powered hub.")
                 return
             }
+            DebugLog.info("TX","Request ${request.what} via ${SdrDevices.displayName(device)} @ ${request.carrier} Hz")
             Hub.pendingTx.set(request)
             if(manager.hasPermission(device))RadioService.action(this,"TX",device.deviceName)
             else manager.requestPermission(device,PendingIntent.getBroadcast(this,5,Intent(txPermissionAction).setPackage(packageName).putExtra(UsbManager.EXTRA_DEVICE,device),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-        }catch(e:Exception){Hub.pendingTx.set(null);Hub.notice.value=e.message?:"USB is unavailable"}
+        }catch(e:Exception){Hub.pendingTx.set(null);Hub.error("TX",e.message?:"USB is unavailable",e)}
     }
     override fun onDestroy(){unregisterReceiver(receiver);super.onDestroy()}
     override fun onStop(){super.onStop();Hub.persist()}
@@ -170,7 +172,7 @@ class MainActivity:ComponentActivity(){
             val what=when(action){"replay"->"a replay of ${c.pulses.size} pulses";"next"->"the next code"+plan.button_label?.let{" ($it)"}.orEmpty();else->plan.button_label?:button?.label?:"a button"}
             // Where the remote was heard (desktop KAT's `heard_frequency`), not where the radio was tuned.
             transmit(Hub.TxRequest(c.id,what,c.heardFrequency,plan))
-        }catch(e:Exception){Hub.notice.value=e.message?:"This capture cannot be sent"}
+        }catch(e:Exception){Hub.error("TX",e.message?:"This capture cannot be sent",e)}
     }}
     DisposableEffect(s.keepScreen){val window=(context as ComponentActivity).window;if(s.keepScreen)window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);onDispose{window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)}}
     if(notice.isNotBlank())AlertDialog(onDismissRequest={Hub.notice.value=""},title={Text("KAT Mobile")},text={Text(notice)},confirmButton={TextButton(onClick={Hub.notice.value=""}){Text("OK")}})
@@ -187,6 +189,7 @@ class MainActivity:ComponentActivity(){
         Text("${c.pulses.size} pulses · ${c.durationUs/1000.0} ms · ×${c.repeats}",fontFamily=FontFamily.Monospace,fontSize=12.sp)
         if(c.recognition.isNotBlank())Text(c.recognition,color=Green,fontSize=12.sp)
         if(c.heardFrequency!=c.frequency)Text("Heard at ${frequency(c.heardFrequency)}, where it is sent",color=Dim,fontSize=12.sp)
+        Text(c.decryptLabel(),color=when(c.decryptStatus()){DecryptStatus.ENCODER_READY,DecryptStatus.DECRYPTED->Green;DecryptStatus.FORMAT_ONLY->Cyan;else->Dim},fontSize=12.sp)
         if(c.serial.isNotBlank())Text("Serial: ${c.serial}\nButton: ${c.button}\nCounter: ${c.counter}",fontFamily=FontFamily.Monospace,fontSize=12.sp)
         TransmitControls(c,!status.transmitting&&!offline,status.running&&status.radioKind==RadioKind.RTLSDR,::send)
         PulsePlot(c,Modifier.fillMaxWidth().height(110.dp))
@@ -352,6 +355,7 @@ class MainActivity:ComponentActivity(){
             }
             Text("${frequency(c.frequency)} · ${c.modulation} · ${c.pulses.size} pulses",color=Cyan,fontFamily=FontFamily.Monospace,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
             Text("${c.source} · ${"%.1f".format(c.durationUs/1000.0)} ms · ×${c.repeats}",color=Dim,fontSize=10.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+            Text(c.decryptLabel(),color=when(c.decryptStatus()){DecryptStatus.ENCODER_READY,DecryptStatus.DECRYPTED->Green;DecryptStatus.FORMAT_ONLY->Cyan;else->Dim},fontSize=10.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
         }
     }
 }
@@ -385,10 +389,12 @@ class MainActivity:ComponentActivity(){
     var frequency by remember(s){mutableStateOf((s.frequency/1e6).toString())}
     var catalog by remember{mutableStateOf(false)}
     var whatsNew by remember{mutableStateOf(false)}
+    var debugLog by remember{mutableStateOf(false)}
     val scope=rememberCoroutineScope()
-    fun save(){try{val next=edit.copy(frequency=RadioSettings.mhz(frequency));Hub.configure(next);Hub.notice.value="Settings saved"}catch(e:Exception){Hub.notice.value=e.message?:"Check settings"}}
+    fun save(){try{val next=edit.copy(frequency=RadioSettings.mhz(frequency));Hub.configure(next);Hub.notice.value="Settings saved"}catch(e:Exception){Hub.error("Settings",e.message?:"Check settings",e)}}
     if(catalog)ProtocolCatalog{catalog=false}
     if(whatsNew)WhatsNew{whatsNew=false}
+    if(debugLog)DebugErrorsScreen{debugLog=false}
     LazyColumn(Modifier.testTag("settings-list"),verticalArrangement=Arrangement.spacedBy(14.dp),contentPadding=PaddingValues(bottom=30.dp)){
         item{Text("Settings",fontSize=28.sp,fontWeight=FontWeight.Bold);Text("KAT controls · USB RX + TX",color=Dim,fontSize=12.sp)}
         item{Frame("PROTOCOLS / KAT RX"){
@@ -409,12 +415,69 @@ class MainActivity:ComponentActivity(){
         }}
         item{Frame("TRANSMIT"){Choice("TX power (HackRF)",txPowerLabel(edit.txVga,edit.txAmp),TX_POWER_STEPS.map{(g,a)->txPowerLabel(g,a)},!running){label->TX_POWER_STEPS.firstOrNull{(g,a)->txPowerLabel(g,a)==label}?.let{(g,a)->edit=edit.copy(txVga=g,txAmp=a)}};Text("From a signal's details: Replay, Send next code, and car/gate buttons. Prefer HackRF (IQ, this TX gain/amp); else Flipper Zero (RAW .sub on its SD + tx_from_file). Receiving pauses for a transmission. RTL-SDR cannot TX. Transmit only to systems you own or may test.",color=Dim,fontSize=11.sp)}}
         item{Frame("FREQUENCY HOPPING"){Toggle("Hop",edit.hopping,!running){edit=edit.copy(hopping=it)};OutlinedTextField(edit.hopFrequencies,{edit=edit.copy(hopFrequencies=it)},label={Text("Frequencies in MHz, separated by commas")},enabled=!running,modifier=Modifier.fillMaxWidth());NumberField("Time per frequency (ms)",edit.hopDwellMs,!running){edit=edit.copy(hopDwellMs=it)};Text("Hop continuously cycles through the list at the set interval, without waiting for a signal to end. A transmission crossing a hop may be incomplete. IQ recording uses one fixed frequency.",color=Dim,fontSize=11.sp)}}
+        item{Frame("DECRYPT / KEYSTORE"){Text("Embedded manufacturer keys load at start (Kia/VAG/PSA/Ford/BMW/Audi/AUT64). Decode status on each capture shows whether fields/encoder are ready. User hitag2_keys / KeeLoq BF recovery / autobf search are not in this Android build.",color=Dim,fontSize=12.sp)}}
         item{Frame("SIGNAL / DETECTION"){Text("Original KAT DSP: carrier detection, channel filtering, adaptive AM/FM thresholds and pulse extraction. Bursts close after 80 ms of silence. Legacy manual detector settings do not control this pipeline.",color=Dim,fontSize=12.sp);Toggle("Show unknown signals",edit.showUnknown,!running){edit=edit.copy(showUnknown=it)};Toggle("Merge duplicates",edit.ignoreDuplicates,!running){edit=edit.copy(ignoreDuplicates=it)}}}
         item{Frame("SESSION / ARCHIVE"){NumberField("Maximum captures (0 = keep all)",edit.maxCaptures,!running){edit=edit.copy(maxCaptures=it)};NumberField("IQ quota (MB)",edit.recordingQuotaMb,!running){edit=edit.copy(recordingQuotaMb=it)};Toggle("Save session automatically",edit.autosave,!running){edit=edit.copy(autosave=it)};Toggle("Include RAW pulses in JSON export",edit.includeRaw,!running){edit=edit.copy(includeRaw=it)};Toggle("Keep screen on",edit.keepScreen,!running){edit=edit.copy(keepScreen=it)};NumberField("Signal text size",edit.fontSize,!running){edit=edit.copy(fontSize=it)}}}
         item{Button(onClick=::save,enabled=!running,modifier=Modifier.fillMaxWidth()){Text("Save settings")};OutlinedButton(onClick=import,enabled=!running,modifier=Modifier.fillMaxWidth()){Text("Import KAT config.ini / RAW / FOB")};if(running)Text("Stop RX to change settings.",color=Cyan)}
+        item{Frame("DEBUG / ERROR LOG"){
+            val path by DebugLog.pathHint.collectAsStateWithLifecycle()
+            val n by DebugLog.entries.collectAsStateWithLifecycle()
+            val pullPath=path.ifBlank{"/sdcard/Android/data/io.karazajac.katmobile/files/kat-debug.log"}
+            Text("${n.size} entries · logcat tag ${DebugLog.LOGCAT_TAG}",color=Green,fontSize=13.sp)
+            Text(path.ifBlank{"Log file path not ready"},color=Dim,fontSize=11.sp,fontFamily=FontFamily.Monospace)
+            Text("adb logcat -s KATMobile:* *:E",color=Dim,fontSize=10.sp,fontFamily=FontFamily.Monospace)
+            Text("adb pull "+pullPath,color=Dim,fontSize=10.sp,fontFamily=FontFamily.Monospace)
+            OutlinedButton(onClick={debugLog=true}){Text("Open Debug / Log errori")}
+        }}
         item{Frame("THANK YOU",Modifier.testTag("kara-thanks")){Text("Thank you, Kara, for supporting me in developing the Android app.",color=Green,fontSize=15.sp);Text("— CooKie",color=Dim,fontSize=12.sp)}}
         item{Frame("ABOUT"){OutlinedButton(onClick={whatsNew=true}){Text("What's new")};Text("KAT Mobile ${BuildConfig.VERSION_NAME} · RX + TX\nCore: KAT ${BuildConfig.KAT_CORE}\nRadios: HackRF (RX + TX) · RTL-SDR R820T/R820T2/R828D (RX only) · Flipper Zero (RX + TX, command line)\nConnection: Android USB Host, no root or external driver required.",fontSize=12.sp,color=Dim);Text("${NativeDecoder.protocols.size} native KAT receive decoders, plus Nexus/TFA and Rubicson/Solight sensors. A format match does not confirm a manufacturer; not every physical model has been verified.",fontSize=12.sp,color=Dim);Text("KAT identifies each signal; Replay and KAT's encoders transmit through a HackRF or Flipper Zero (signal details → Transmit). Key recovery and Flipper keystore push are not part of the app. Imported FOB metadata is preserved.",fontSize=12.sp,color=Dim);Text("Data stays on this device. Sessions use Android Keystore encryption; IQ recordings are stored in app-private storage. No network permission.",fontSize=12.sp,color=Dim);Text("KAT source: BSD-3-Clause, © 2026 .kara. Embedded RTL-SDR control driver adapted from rtl-sdr-rs (MPL-2.0). Original license notices are included in the project and APK.",fontSize=11.sp,color=Dim)}}
     }
+}
+
+@Composable private fun DebugErrorsScreen(close:()->Unit){
+    val context=androidx.compose.ui.platform.LocalContext.current
+    val entries by DebugLog.entries.collectAsStateWithLifecycle()
+    val path by DebugLog.pathHint.collectAsStateWithLifecycle()
+    val scope=rememberCoroutineScope()
+    val export=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")){uri->
+        if(uri==null)return@rememberLauncherForActivityResult
+        scope.launch{
+            runCatching{
+                withContext(Dispatchers.IO){context.contentResolver.openOutputStream(uri,"wt")!!.use{it.write(DebugLog.text().toByteArray())}}
+                Hub.notice.value="Debug log exported"
+            }.onFailure{Hub.error("Debug","Export failed: ${it.message}",it)}
+        }
+    }
+    fun copyAll(){
+        val cm=context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("KAT Mobile debug log",DebugLog.text()))
+        Hub.notice.value="Debug log copied"
+        DebugLog.info("Debug","Log copied to clipboard (${entries.size} entries)")
+    }
+    fun share(){
+        val send=Intent(Intent.ACTION_SEND).apply{type="text/plain";putExtra(Intent.EXTRA_SUBJECT,"KAT Mobile debug log");putExtra(Intent.EXTRA_TEXT,DebugLog.text())}
+        context.startActivity(Intent.createChooser(send,"Share debug log"))
+    }
+    AlertDialog(onDismissRequest=close,title={Text("Debug / Log errori")},text={
+        Column(Modifier.fillMaxWidth().heightIn(max=480.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+            Text("Tag logcat: ${DebugLog.LOGCAT_TAG}",color=Green,fontFamily=FontFamily.Monospace,fontSize=12.sp)
+            Text(path.ifBlank{"…"},color=Dim,fontFamily=FontFamily.Monospace,fontSize=10.sp)
+            Text("adb logcat -s KATMobile:* *:E",color=Dim,fontFamily=FontFamily.Monospace,fontSize=10.sp)
+            Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                TextButton(onClick=::copyAll){Text("Copia")}
+                TextButton(onClick=::share){Text("Condividi")}
+                TextButton(onClick={export.launch("kat-debug-${System.currentTimeMillis()}.log")}){Text("Export")}
+                TextButton(onClick={DebugLog.clear()}){Text("Svuota")}
+            }
+            if(entries.isEmpty())Text("Nessuna voce ancora. Errori radio/TX/USB e crash compaiono qui e in logcat.",color=Dim,fontSize=12.sp)
+            else LazyColumn(Modifier.heightIn(max=320.dp),verticalArrangement=Arrangement.spacedBy(6.dp),reverseLayout=true){
+                items(entries.asReversed(),key={"${it.time}-${it.tag}-${it.message.hashCode()}"}){e->
+                    val color=when(e.level){DebugLevel.CRASH,DebugLevel.ERROR->Color(0xFFFF8686);DebugLevel.WARN->Color(0xFFFFD080);else->Dim}
+                    Text(e.line(),color=color,fontFamily=FontFamily.Monospace,fontSize=10.sp)
+                }
+            }
+        }
+    },confirmButton={TextButton(onClick=close){Text("Chiudi")}})
 }
 
 @Composable private fun WhatsNew(close:()->Unit){

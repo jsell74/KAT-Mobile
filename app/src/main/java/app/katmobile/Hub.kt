@@ -36,13 +36,26 @@ object Hub {
             pulseCount<=200_000&&metadataSize<=4*1024*1024
         }.asReversed()
     }
-    @Synchronized fun initialize(context:Context){if(vault!=null)return;vault=Vault(context.applicationContext)
+    @Synchronized fun initialize(context:Context){if(vault!=null)return;DebugLog.init(context.applicationContext);vault=Vault(context.applicationContext)
         runCatching{vault!!.load()}.onSuccess{
             settings.value=it.settings
             captures.value=if(it.settings.maxCaptures==0)it.captures else it.captures.takeLast(it.settings.maxCaptures)
-        }.onFailure{readable=false;notice.value="The saved session could not be read. The original is preserved; export it before resetting."}
+        }.onFailure{e->
+            readable=false
+            notice.value="The saved session could not be read. The original is preserved; export it before resetting."
+            DebugLog.error("Session","Could not read saved session",e)
+        }
     }
-    @Synchronized fun log(text:String){logs.value=(logs.value+"${java.text.SimpleDateFormat("HH:mm:ss",java.util.Locale.US).format(java.util.Date())} $text").takeLast(200)}
+    @Synchronized fun log(text:String){
+        logs.value=(logs.value+"${java.text.SimpleDateFormat("HH:mm:ss",java.util.Locale.US).format(java.util.Date())} $text").takeLast(200)
+        DebugLog.info("Radio",text)
+    }
+    fun error(tag:String,message:String,error:Throwable?=null){
+        notice.value=message
+        DebugLog.error(tag,message,error)
+        val stamp=java.text.SimpleDateFormat("HH:mm:ss",java.util.Locale.US).format(java.util.Date())
+        logs.value=(logs.value+"$stamp $tag: $message").takeLast(200)
+    }
     @Synchronized fun configure(s:RadioSettings){check(!status.value.running&&!offlineBusy.value){"Stop reception or analysis before changing settings"};s.validate();settings.value=s;persist()}
     @Synchronized fun add(c:Capture){
         latestReception.value=c
@@ -69,7 +82,7 @@ object Hub {
     @Synchronized fun persist(){
         if(!readable)return
         pending?.cancel();val snapshot=Saved(settings.value,captures.value.toList())
-        pending=scope.launch{delay(250);writer.withLock{runCatching{vault?.save(snapshot)}.onFailure{notice.value="Could not save: ${it.message}"}}}
+        pending=scope.launch{delay(250);writer.withLock{runCatching{vault?.save(snapshot)}.onFailure{e->notice.value="Could not save: ${e.message}";DebugLog.error("Session","Could not save session",e)}}}
     }
     suspend fun flush(){pending?.join();writer.withLock{if(readable)vault?.save(Saved(settings.value,captures.value))}}
     fun importCapture(c:Capture){
@@ -101,7 +114,7 @@ object Hub {
                     }
                 };engine.flush();log("IQ analysis complete");status.value=status.value.copy(message="IQ analysis is complete")
             }catch(_:CancellationException){log("IQ analysis canceled")}
-            catch(e:Exception){notice.value=e.message?:"Could not read the IQ file"}
+            catch(e:Exception){error("IQ",e.message?:"Could not read the IQ file",e)}
             finally{receiver?.close();offlineBusy.value=false;persist()}
         }
     }

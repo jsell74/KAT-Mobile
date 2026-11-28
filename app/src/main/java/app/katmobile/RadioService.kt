@@ -41,8 +41,8 @@ class RadioService:Service() {
             val device=manager.deviceList.values.firstOrNull{
                 it.deviceName==intent.getStringExtra("device")&&if(action=="TX")HackRfUsb.supported(it)||SdrDevices.isFlipper(it) else SdrDevices.supported(it)
             }
-            if(device==null||!manager.hasPermission(device)){Hub.notice.value="The USB device is no longer available";if(action=="TX")Hub.pendingTx.set(null);stopIfIdle();return START_NOT_STICKY}
-            try{startForeground(8,notification())}catch(e:Exception){Hub.notice.value=e.message?:"Reception did not start";if(action=="TX")Hub.pendingTx.set(null);stopIfIdle();return START_NOT_STICKY}
+            if(device==null||!manager.hasPermission(device)){Hub.error("USB","The USB device is no longer available");if(action=="TX")Hub.pendingTx.set(null);stopIfIdle();return START_NOT_STICKY}
+            try{startForeground(8,notification())}catch(e:Exception){Hub.error("USB",e.message?:"Reception did not start",e);if(action=="TX")Hub.pendingTx.set(null);stopIfIdle();return START_NOT_STICKY}
         }else if(!busy()){stopSelf();return START_NOT_STICKY}
         when(action){
             "START"->if(!busy())startReceiver(intent.getStringExtra("device").orEmpty())
@@ -57,8 +57,8 @@ class RadioService:Service() {
     /** One transmission (Hub.pendingTx). Receiving pauses for it and resumes, as desktop KAT does with one HackRF. */
     private fun transmit(name:String){
         val request=Hub.pendingTx.getAndSet(null)?:run{stopIfIdle();return}
-        if(txJob?.isActive==true||flipperTx.get()!=null){Hub.notice.value="A transmission is already on air";return}
-        if(recording!=null){Hub.notice.value="Stop the IQ recording before transmitting";stopIfIdle();return}
+        if(txJob?.isActive==true||flipperTx.get()!=null){Hub.error("TX","A transmission is already on air");return}
+        if(recording!=null){Hub.error("TX","Stop the IQ recording before transmitting");stopIfIdle();return}
         val flipper=getSystemService(UsbManager::class.java).deviceList.values.firstOrNull{it.deviceName==name&&SdrDevices.isFlipper(it)}
         if(flipper!=null){transmitWithFlipper(flipper,request);return}
         val receiving=job?.isActive==true
@@ -78,9 +78,8 @@ class RadioService:Service() {
                 Hub.transmitted(request)
             }catch(e:CancellationException){resume=false;throw e}
             catch(e:Exception){
-                Hub.log("TX failed: ${e.message}")
                 Hub.txMessage.value="Transmission failed: ${e.message}"
-                Hub.notice.value="Transmission failed: ${e.message}"
+                Hub.error("TX","Transmission failed: ${e.message}",e)
             }finally{
                 pausedForTx=false
                 Hub.status.update{it.copy(transmitting=false,message=Hub.txMessage.value)}
@@ -93,9 +92,8 @@ class RadioService:Service() {
         Hub.txMessage.value="Transmitting ${request.what}…"
     }
     private fun txFailed(e:Exception){
-        Hub.log("TX failed: ${e.message}")
         Hub.txMessage.value="Transmission failed: ${e.message}"
-        Hub.notice.value="Transmission failed: ${e.message}"
+        Hub.error("TX","Transmission failed: ${e.message}",e)
     }
     /**
      * A transmission through a Flipper Zero, as desktop KAT sends one: KAT's core writes it as a RAW
@@ -174,7 +172,7 @@ class RadioService:Service() {
                     }
                 }
             }catch(_:CancellationException){}
-            catch(e:Exception){Hub.log("RX stopped: ${e.message}");Hub.notice.value=e.message?:"Flipper Zero reception interrupted"}
+            catch(e:Exception){Hub.error("RX",e.message?:"Flipper Zero reception interrupted",e)}
             finally{
                 flipperReceiving=null
                 flipperTx.getAndSet(null)?.let{txFailed(IllegalStateException("the Flipper stopped receiving before it was sent"));Hub.status.update{it.copy(transmitting=false)}}
@@ -197,7 +195,7 @@ class RadioService:Service() {
         val manager=getSystemService(UsbManager::class.java)
         val device=manager.deviceList.values.firstOrNull{it.deviceName==name&&SdrDevices.supported(it)}
         val kind=device?.let(SdrDevices::kindOf)
-        if(device==null||kind==null||!manager.hasPermission(device)){Hub.notice.value="USB SDR device is unavailable or permission is missing";stopSelf();return}
+        if(device==null||kind==null||!manager.hasPermission(device)){Hub.error("USB","USB SDR device is unavailable or permission is missing");stopSelf();return}
         if(kind==RadioKind.FLIPPER){startFlipperReceiver(manager,device);return}
         val s=Hub.settings.value
         val rate=if(kind==RadioKind.RTLSDR)s.rtlSampleRate else s.sampleRate
@@ -254,7 +252,7 @@ class RadioService:Service() {
                                 if(switching.get()||!usb.isCurrentGeneration(generation))return@receive
                                 bytes+=n;intervalBytes+=n
                                     synchronized(fileLock){recording?.let{out->
-                                        if(recorded+n>recordLimit||recordFile!!.usableSpace<100L*1024*1024){closeRecording();Hub.notice.value="IQ recording stopped: quota or low storage"}
+                                        if(recorded+n>recordLimit||recordFile!!.usableSpace<100L*1024*1024){closeRecording();Hub.error("IQ","IQ recording stopped: quota or low storage")}
                                         else{out.write(chunk,0,n);recorded+=n}
                                     }}
                                     engine!!.process(chunk,n)
@@ -272,9 +270,9 @@ class RadioService:Service() {
                     }
                 }
             }catch(_:CancellationException){}
-            catch(e:Exception){Hub.log("RX stopped: ${e.message}");Hub.notice.value=e.message?:"USB reception interrupted"}
+            catch(e:Exception){Hub.error("RX",e.message?:"USB reception interrupted",e)}
             finally{
-                runCatching{engine?.flush()}.onFailure{Hub.log("KAT DSP finalization: ${it.message}")};engine?.close();radio=null;closeRecording();Hub.status.value=Hub.status.value.copy(running=false,message="Reception stopped",bytesPerSecond=0,recording="")
+                runCatching{engine?.flush()}.onFailure{DebugLog.error("DSP","KAT DSP finalization failed",it)};engine?.close();radio=null;closeRecording();Hub.status.value=Hub.status.value.copy(running=false,message="Reception stopped",bytesPerSecond=0,recording="")
                 withContext(NonCancellable){Hub.flush()};if(!pausedForTx)stopSelf()
             }
         }
@@ -297,7 +295,7 @@ class RadioService:Service() {
             val metadata=StateFormat.gson.toJsonTree(s).asJsonObject.apply{addProperty("center_frequency",center);addProperty("target_frequency",lastFrequency);addProperty("sample_rate",rate);addProperty("input_offset_hz",lastFrequency-center);addProperty("iq_format",iq.label)}
             File(dir,file.name+".json").writeText(StateFormat.gson.toJson(metadata))
             Hub.status.value=Hub.status.value.copy(recording=file.name);Hub.log("IQ recording (${iq.label}): ${file.name}")
-        }}catch(e:Exception){Hub.notice.value=e.message?:"Recording did not start"}
+        }}catch(e:Exception){Hub.error("IQ",e.message?:"Recording did not start",e)}
     }
     private fun closeRecording(){synchronized(fileLock){runCatching{recording?.close()};if(recordFile!=null)Hub.log("IQ recording complete · $recorded bytes");recording=null;recordFile=null;Hub.status.value=Hub.status.value.copy(recording="")}}
     override fun onDestroy(){radio?.stop();job?.cancel();scope.cancel();closeRecording();wake?.let{if(it.isHeld)it.release()};super.onDestroy()}

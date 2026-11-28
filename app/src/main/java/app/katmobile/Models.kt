@@ -74,6 +74,27 @@ fun Capture.withDecode(json:String):Capture{
         counter=number("counter")?.let{"%04X".format(java.util.Locale.US,it)}?:counter)
 }
 
+/** Decrypt / encoder status already present in the native decode JSON (embedded keystore applied at decode). */
+enum class DecryptStatus { UNKNOWN, FORMAT_ONLY, DECRYPTED, ENCODER_READY }
+fun Capture.decryptStatus():DecryptStatus{
+    val d=decode.takeIf{it.isNotBlank()}?.let{runCatching{JsonParser.parseString(it).asJsonObject}.getOrNull()}?:return if(protocol=="Unknown")DecryptStatus.UNKNOWN else DecryptStatus.FORMAT_ONLY
+    val encodes=d["encoder_capable"]?.takeIf{it.isJsonPrimitive}?.asBoolean==true
+    val crc=d["crc_valid"]?.takeIf{it.isJsonPrimitive}?.asBoolean==true
+    val hasSerial=serial.isNotBlank()||d["serial"]?.takeIf{it.isJsonPrimitive&&!it.isJsonNull}!=null
+    return when{
+        encodes->DecryptStatus.ENCODER_READY
+        hasSerial||crc->DecryptStatus.DECRYPTED
+        protocol=="Unknown"->DecryptStatus.UNKNOWN
+        else->DecryptStatus.FORMAT_ONLY
+    }
+}
+fun Capture.decryptLabel():String=when(decryptStatus()){
+    DecryptStatus.ENCODER_READY->"Decrypt: OK · encoder ready (embedded keys / known fields)"
+    DecryptStatus.DECRYPTED->"Decrypt: fields present (serial/check)"
+    DecryptStatus.FORMAT_ONLY->"Decrypt: format match only (no key fields)"
+    DecryptStatus.UNKNOWN->"Decrypt: unknown / undecoded"
+}
+
 /** Desktop KAT's TX power steps (TX gain dB, RF amplifier). */
 val TX_POWER_STEPS=listOf(47 to true,40 to true,30 to true,47 to false,40 to false,30 to false,20 to false,10 to false,0 to false)
 fun txPowerLabel(gain:Int,amp:Boolean)="$gain dB"+if(amp)" + amp" else ""
