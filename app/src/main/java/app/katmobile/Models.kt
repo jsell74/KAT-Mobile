@@ -13,8 +13,10 @@ data class RadioSettings(
     val bandwidth:Int=1_750_000, val modulation:String="AUTO",
     val hopping:Boolean=false, val hopFrequencies:String="315,390,430.50,433.92,434.25,434.42,868.35",
     val hopDwellMs:Int=1000, val thresholdDb:Int=10, val minimumPulseUs:Int=20,
-    val burstGapUs:Int=20000, val maxCaptures:Int=500,
-    val showUnknown:Boolean=true, val ignoreDuplicates:Boolean=true,
+    // 0 = keep every capture (desktop KAT's max_captures = 0); otherwise newest N.
+    val burstGapUs:Int=20000, val maxCaptures:Int=0,
+    // Match desktop tip defaults: hide Unknown; keep distinct presses (do not merge duplicates).
+    val showUnknown:Boolean=false, val ignoreDuplicates:Boolean=false,
     val autosave:Boolean=true, val includeRaw:Boolean=true, val recordingQuotaMb:Int=1024,
     val fontSize:Int=13, val keepScreen:Boolean=true,
     /** TX power, desktop KAT's `tx_vga_gain` / `tx_amp` (its default: full power). */
@@ -32,7 +34,7 @@ data class RadioSettings(
         require(modulation in listOf("AUTO","AM","FM"))
         frequencies();require(hopDwellMs in 250..30000)
         require(thresholdDb in 3..40&&minimumPulseUs in 4..1000&&burstGapUs in 1000..200000)
-        require(maxCaptures in 10..2000&&recordingQuotaMb in 100..100000&&fontSize in 10..22)
+        require((maxCaptures==0||maxCaptures in 10..2000)&&recordingQuotaMb in 100..100000&&fontSize in 10..22)
         require(txVga in 0..47){"TX gain: 0–47 dB"}
         require(rtlSampleRate in RtlSdrUsb.SAMPLE_RATES){"Unsupported RTL-SDR sample rate"}
         require(rtlGainTenthsDb in RtlSdrUsb.R82XX_GAINS_TENTHS_DB){"Unsupported RTL-SDR tuner gain"}
@@ -181,7 +183,7 @@ object StateFormat {
         return base.copy(frequency=values["default_frequency"]?.toLongOrNull()?:base.frequency,
             lna=i("default_lna_gain",base.lna),vga=i("default_vga_gain",base.vga),amp=b("default_amp",base.amp),
             hopFrequencies=values["hop_frequencies"]?.split(',')?.joinToString(","){(it.trim().toBigDecimal()/1_000_000.toBigDecimal()).toPlainString()}?:base.hopFrequencies,
-            hopDwellMs=i("hop_dwell_ms",base.hopDwellMs),maxCaptures=i("max_captures",base.maxCaptures).let{if(it==0)2000 else it},
+            hopDwellMs=i("hop_dwell_ms",base.hopDwellMs),maxCaptures=i("max_captures",base.maxCaptures),
             showUnknown=b("show_unknown_signals",base.showUnknown),ignoreDuplicates=b("ignore_duplicates",base.ignoreDuplicates),
             autosave=b("session_autosave",base.autosave),includeRaw=b("include_raw_pairs",base.includeRaw),
             txVga=i("tx_vga_gain",base.txVga),txAmp=b("tx_amp",base.txAmp)).also{it.validate()}

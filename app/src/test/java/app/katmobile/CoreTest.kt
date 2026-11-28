@@ -60,7 +60,7 @@ class CoreTest {
     @Test fun fftFindsSyntheticCarrierAtExpectedOffset(){val n=1024;val bytes=ByteArray(n*2);repeat(n){val phase=2*PI*32*it/n;bytes[it*2]=(cos(phase)*100).toInt().toByte();bytes[it*2+1]=(sin(phase)*100).toInt().toByte()};val bins=Spectrum.fft(bytes);assertEquals(256,bins.size);assertTrue(abs(bins.indices.maxBy{bins[it]}-136)<=1);assertTrue(bins.max()>-10f)}
     @Test fun zeroInputHasNoInventedSignal(){val captures=mutableListOf<Capture>();val engine=SignalEngine(RadioSettings(),captures::add);repeat(10){engine.process(ByteArray(16384))};engine.flush();assertTrue(captures.isEmpty());assertTrue(engine.powerDb<=-80)}
     @Test fun amBurstHasRealPulseDurationsAcrossUsbChunks(){
-        val captures=mutableListOf<Capture>();val engine=SignalEngine(RadioSettings(),captures::add)
+        val captures=mutableListOf<Capture>();val engine=SignalEngine(RadioSettings(showUnknown=true),captures::add)
         val raw=java.io.ByteArrayOutputStream()
         repeat(16){repeat(800){raw.write(100);raw.write(0)};repeat(800){raw.write(0);raw.write(0)}}
         repeat(50000){raw.write(0);raw.write(0)}
@@ -70,7 +70,7 @@ class CoreTest {
     }
     @Test fun rawSubRoundTripPreservesPulseLevels(){val c=Capture(pulses=listOf(Pulse(true,400),Pulse(false,800),Pulse(true,200)));val result=StateFormat.importRawSub(StateFormat.rawSub(c));assertEquals(c.frequency,result.frequency);assertEquals(c.pulses,result.pulses)}
     @Test fun fmDiscriminatorExtractsSyntheticFskTimings(){
-        val captures=mutableListOf<Capture>();val engine=SignalEngine(RadioSettings(modulation="FM"),captures::add)
+        val captures=mutableListOf<Capture>();val engine=SignalEngine(RadioSettings(modulation="FM",showUnknown=true),captures::add)
         val raw=java.io.ByteArrayOutputStream();var phase=0.0
         repeat(20){bit->repeat(800){phase+=(if(bit%2==0)1 else -1)*2*PI*30000/2_000_000;raw.write((cos(phase)*100).toInt().toByte().toInt());raw.write((sin(phase)*100).toInt().toByte().toInt())}}
         repeat(50000){raw.write(0);raw.write(0)}
@@ -148,7 +148,8 @@ class CoreTest {
         assertEquals("0001234",signal["serial"].asString);assertEquals("0000000000000064",signal["data_extra"].asString);assertTrue(signal["encoder_capable"].asBoolean)
         assertEquals(c,c.withDecode(""))
     }
-    @Test fun iniImportOnlyAppliesReceptionAndHistoryPreferences(){val s=StateFormat.ini("[radio]\ndefault_frequency=315000000\ndefault_lna_gain=40\ndefault_vga_gain=40\n[general]\nmax_captures=0\nignore_duplicates=false\nautobf=true",RadioSettings());assertEquals(315_000_000,s.frequency);assertEquals(40,s.lna);assertEquals(2000,s.maxCaptures);assertFalse(s.ignoreDuplicates)}
+    @Test fun iniImportOnlyAppliesReceptionAndHistoryPreferences(){val s=StateFormat.ini("[radio]\ndefault_frequency=315000000\ndefault_lna_gain=40\ndefault_vga_gain=40\n[general]\nmax_captures=0\nignore_duplicates=false\nshow_unknown_signals=false\nautobf=true",RadioSettings());assertEquals(315_000_000,s.frequency);assertEquals(40,s.lna);assertEquals(0,s.maxCaptures);assertFalse(s.ignoreDuplicates);assertFalse(s.showUnknown);assertTrue(runCatching{s.validate()}.isSuccess)}
+    @Test fun defaultsMatchDesktopTipListPreferences(){val s=RadioSettings();assertFalse(s.showUnknown);assertFalse(s.ignoreDuplicates);assertEquals(0,s.maxCaptures);assertTrue(runCatching{s.validate()}.isSuccess)}
 
     @Test fun sdrDeviceClassificationMatchesHackRfAndRtlSdrVidPids(){
         assertEquals(RadioKind.HACKRF,SdrDevices.kindOf(0x1d50,0x6089))

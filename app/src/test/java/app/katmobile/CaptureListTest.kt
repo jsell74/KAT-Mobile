@@ -17,6 +17,8 @@ class CaptureListTest {
     }
 
     @Test fun everyPressButtonAndSendOfAFordV1RemoteIsItsOwnEntry(){
+        // Merge mode (ignoreDuplicates): same identity collapses to a repeat counter.
+        Hub.restore(Saved(settings=RadioSettings(ignoreDuplicates=true)))
         // Their first 256 pulses are all preamble, which made one entry of every press and button.
         val lock=press(1,0x10);val unlock=press(2,0x11);val lock2=press(1,0x12)
         val sameFrameAgain=press(1,0x12,offset=331_200.0,time=5_000)
@@ -32,7 +34,16 @@ class CaptureListTest {
         assertEquals(thirdSend,Hub.latestReception.value)
     }
 
+    @Test fun defaultKeepsDistinctDuplicatePresses(){
+        val first=press(1,0x10,time=1_000)
+        val again=press(1,0x10,offset=331_200.0,time=5_000)
+        Hub.add(first);Hub.add(again)
+        assertEquals(listOf(first.id,again.id),Hub.captures.value.map{it.id})
+        assertEquals(listOf(1,1),Hub.captures.value.map{it.repeats})
+    }
+
     @Test fun undecodedSignalsAreComparedOverTheirWholePulseTrain(){
+        Hub.restore(Saved(settings=RadioSettings(ignoreDuplicates=true)))
         val a=Capture(pulses=fordV1(0));val b=Capture(pulses=fordV1(1))
         assertNotEquals(a.identity,b.identity)
         Hub.add(a);Hub.add(b);Hub.add(a.copy(id="again",time=a.time+2_000))

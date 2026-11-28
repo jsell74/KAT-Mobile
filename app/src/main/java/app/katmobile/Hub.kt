@@ -29,13 +29,18 @@ object Hub {
     private var analysis:Job?=null
     private fun bounded(items:List<Capture>):List<Capture>{
         var pulseCount=0;var metadataSize=0
-        return items.asReversed().take(settings.value.maxCaptures).takeWhile{c->
+        val limit=settings.value.maxCaptures
+        val newest=if(limit==0)items.asReversed() else items.asReversed().take(limit)
+        return newest.takeWhile{c->
             pulseCount+=c.pulses.size;metadataSize+=c.metadata.length
             pulseCount<=200_000&&metadataSize<=4*1024*1024
         }.asReversed()
     }
     @Synchronized fun initialize(context:Context){if(vault!=null)return;vault=Vault(context.applicationContext)
-        runCatching{vault!!.load()}.onSuccess{settings.value=it.settings;captures.value=it.captures.takeLast(it.settings.maxCaptures)}.onFailure{readable=false;notice.value="The saved session could not be read. The original is preserved; export it before resetting."}
+        runCatching{vault!!.load()}.onSuccess{
+            settings.value=it.settings
+            captures.value=if(it.settings.maxCaptures==0)it.captures else it.captures.takeLast(it.settings.maxCaptures)
+        }.onFailure{readable=false;notice.value="The saved session could not be read. The original is preserved; export it before resetting."}
     }
     @Synchronized fun log(text:String){logs.value=(logs.value+"${java.text.SimpleDateFormat("HH:mm:ss",java.util.Locale.US).format(java.util.Date())} $text").takeLast(200)}
     @Synchronized fun configure(s:RadioSettings){check(!status.value.running&&!offlineBusy.value){"Stop reception or analysis before changing settings"};s.validate();settings.value=s;persist()}
