@@ -72,6 +72,17 @@ object SdrDevices {
     fun devices(manager:UsbManager):List<UsbDevice> =
         manager.deviceList.values.filter(::supported).sortedBy{it.deviceName}
 
+    /** Desktop KAT's order: HackRF first, else Flipper Zero. RTL-SDR cannot transmit. */
+    fun preferredTxDevice(manager:UsbManager):UsbDevice? =
+        devices(manager).firstOrNull(::isHackRf)?:devices(manager).firstOrNull(::isFlipper)
+
+    /** Short UI label for the radio that will send, or empty when nothing TX-capable is plugged in. */
+    fun txRadioHint(manager:UsbManager):String = when(preferredTxDevice(manager)?.let(::kindOf)) {
+        RadioKind.HACKRF -> "HackRF (IQ TX)"
+        RadioKind.FLIPPER -> "Flipper Zero (RAW .sub · tx_from_file)"
+        else -> ""
+    }
+
     fun displayName(d:UsbDevice):String {
         val kind=kindOf(d)?.label?:"SDR"
         val product=runCatching{d.productName}.getOrNull()?.trim().orEmpty()

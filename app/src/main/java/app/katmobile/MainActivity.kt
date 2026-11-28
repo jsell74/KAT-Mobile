@@ -98,11 +98,11 @@ class MainActivity:ComponentActivity(){
             check(!Hub.offlineBusy.value){"Stop IQ file analysis first"}
             check(!Hub.status.value.transmitting){"A transmission is already on air"}
             val manager=getSystemService(UsbManager::class.java)
-            // Desktop KAT's transmitter: a HackRF, else a Flipper Zero.
-            val device=HackRfUsb.devices(manager).firstOrNull()?:SdrDevices.devices(manager).firstOrNull(SdrDevices::isFlipper)
+            // Desktop KAT's transmitter: a HackRF, else a Flipper Zero (RTL-SDR cannot TX).
+            val device=SdrDevices.preferredTxDevice(manager)
             if(device==null){
                 val hasRtl=SdrDevices.devices(manager).any(SdrDevices::isRtlSdr)
-                Hub.notice.value=if(hasRtl)"RTL-SDR is receive-only. Connect a HackRF or a Flipper Zero to transmit." else "No HackRF or Flipper Zero to transmit with. Connect one with a USB OTG cable and, if needed, a powered hub."
+                Hub.notice.value=if(hasRtl)"RTL-SDR is receive-only. Connect a HackRF or a Flipper Zero (USB OTG) to transmit." else "No HackRF or Flipper Zero to transmit with. Connect one with a USB OTG cable and, if needed, a powered hub."
                 return
             }
             Hub.pendingTx.set(request)
@@ -201,7 +201,7 @@ class MainActivity:ComponentActivity(){
         listOf("Receive" to Icons.Outlined.GraphicEq,"Signals" to Icons.Outlined.ListAlt,"Archive" to Icons.Outlined.FolderOpen,"Settings" to Icons.Outlined.Tune).forEachIndexed{i,p->NavigationBarItem(selected=tab==i,onClick={tab=i;if(i==1)protocolFilter=null},icon={Icon(p.second,p.first)},label={Text(p.first,fontSize=11.sp)},colors=NavigationBarItemDefaults.colors(indicatorColor=Green.copy(alpha=.15f),selectedIconColor=Green))}
     }}){insets->Column(Modifier.fillMaxSize().padding(insets).padding(horizontal=18.dp)){
         Row(Modifier.fillMaxWidth().padding(vertical=16.dp),verticalAlignment=Alignment.CenterVertically){
-            Icon(Icons.Outlined.GraphicEq,null,tint=Green,modifier=Modifier.size(28.dp));Spacer(Modifier.width(10.dp));Column(Modifier.weight(1f)){Text("KAT",fontWeight=FontWeight.Bold,fontSize=25.sp,fontFamily=FontFamily.Monospace);Text("KAT — coded by CooKie",color=Dim,fontSize=10.sp,letterSpacing=.5.sp)}
+            Icon(Icons.Outlined.GraphicEq,null,tint=Green,modifier=Modifier.size(28.dp));Spacer(Modifier.width(10.dp));Column(Modifier.weight(1f)){Text("KAT",fontWeight=FontWeight.Bold,fontSize=25.sp,fontFamily=FontFamily.Monospace);Text("RX + TX · coded by CooKie",color=Dim,fontSize=10.sp,letterSpacing=.5.sp)}
             Surface(color=(if(status.running||status.transmitting)Green else Dim).copy(alpha=.12f),shape=RoundedCornerShape(10.dp)){Text(if(status.transmitting)"● TX"else if(status.running)"● LIVE RX"else if(offline)"● IQ FILE"else"○ IDLE",color=if(status.running||status.transmitting)Green else if(offline)Cyan else Dim,fontFamily=FontFamily.Monospace,fontSize=11.sp,modifier=Modifier.padding(10.dp))}
         }
         val wide=androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp>=700
@@ -228,11 +228,21 @@ class MainActivity:ComponentActivity(){
                     Text(status.message,color=Dim,fontSize=12.sp)
                     if(status.recording.isNotBlank())Text("● IQ ${size(status.recordingBytes)}",color=Color(0xFFFF8686),fontFamily=FontFamily.Monospace)
                 }}
-                item{LatestReception(latestReception,status.running,offline){selected=it}}
+                item{LatestReception(latestReception,status.running,offline,!status.transmitting&&!offline,::send){selected=it}}
+                item{
+                    val txHint=remember{mutableStateOf(SdrDevices.txRadioHint(context.getSystemService(UsbManager::class.java)))}
+                    LaunchedEffect(status.running,status.transmitting,status.device,deviceChoices.size){
+                        txHint.value=SdrDevices.txRadioHint(context.getSystemService(UsbManager::class.java))
+                    }
+                    Frame("TRANSMIT"){
+                        Text(if(txHint.value.isNotBlank())"Ready via ${txHint.value}"else"Connect a HackRF or Flipper Zero (USB OTG) to transmit",color=if(txHint.value.isNotBlank())Green else Dim,fontSize=13.sp)
+                        Text("Open a signal → Replay / Send next code / TX buttons. HackRF uses IQ; Flipper writes a RAW .sub and plays it (tx_from_file). RTL-SDR is RX only. TX power is in Settings.",color=Dim,fontSize=11.sp)
+                    }
+                }
                 item{Frame("SIGNAL / SPECTRUM"){SpectrumPlot(status,if(status.running||offline)status.activeSampleRate else s.sampleRate,Modifier.fillMaxWidth().height(150.dp));Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text("${"%.1f".format(status.powerDb)} dBFS",color=Green,fontFamily=FontFamily.Monospace);Text("${size(status.bytesPerSecond)}/s",color=Dim,fontFamily=FontFamily.Monospace,fontSize=12.sp)}}}
                 item{Frame("USB / SESSION"){Text("${status.device}${if(status.firmware.isNotBlank())" · ${status.firmware}"else""}",color=Cyan,fontSize=12.sp);Text("${size(status.bytes)} received  ·  ${captures.size} signals",color=Dim,fontFamily=FontFamily.Monospace,fontSize=12.sp)}}
                 item{Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){Text("RECENT PROTOCOLS",color=Cyan,fontFamily=FontFamily.Monospace,fontSize=12.sp);TextButton(onClick={protocolFilter=null;tab=1}){Text("View all")}}}
-                if(captures.isEmpty())item{EmptyState("Waiting for a signal","Start RX or import a RAW/FOB file. Live reception requires real USB samples.")}
+                if(captures.isEmpty())item{EmptyState("Waiting for a signal","Start RX or import a RAW/FOB file. Transmit from a capture's details once a HackRF or Flipper is connected.")}
                 if(grouped.isNotEmpty())item{ProtocolShelf(grouped.take(4),::openProtocol)}
             }
             1->Column(Modifier.fillMaxSize()){
@@ -269,15 +279,21 @@ class MainActivity:ComponentActivity(){
 
 /** Desktop KAT's transmit actions: Replay for any capture; a car remote's Lock, Unlock, Trunk and Panic; a gate remote's next code and its own buttons. */
 @Composable private fun TransmitControls(c:Capture,enabled:Boolean,rtlRxOnly:Boolean,send:(Capture,String,TxButton?)->Unit){
+    val context=androidx.compose.ui.platform.LocalContext.current
     val tx=remember(c.decode){NativeTx.actions(c.decode)}
     val message by Hub.txMessage.collectAsStateWithLifecycle()
-    Text("TRANSMIT",color=Dim,fontSize=11.sp)
-    if(rtlRxOnly)Text("RTL-SDR is receive-only; transmitting requires a HackRF or a Flipper Zero.",color=Dim,fontSize=11.sp)
-    Row{
-        TextButton(onClick={send(c,"replay",null)},enabled=enabled&&c.pulses.isNotEmpty()){Text("Replay")}
-        if(tx.encodes&&tx.gate)TextButton(onClick={send(c,"next",null)},enabled=enabled){Text("Send next code")}
+    val via=remember(enabled){SdrDevices.txRadioHint(context.getSystemService(UsbManager::class.java))}
+    Text("TRANSMIT",color=Cyan,fontFamily=FontFamily.Monospace,fontSize=12.sp)
+    Text(when{
+        rtlRxOnly->"RTL-SDR is receive-only while RX is active here. Stop RX or use a HackRF / Flipper Zero to transmit."
+        via.isNotBlank()->"Via $via · heard frequency ${frequency(c.heardFrequency)}"
+        else->"Connect a HackRF or Flipper Zero (USB OTG) to transmit"
+    },color=if(via.isNotBlank()&&!rtlRxOnly)Green else Dim,fontSize=11.sp)
+    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        Button(onClick={send(c,"replay",null)},enabled=enabled&&c.pulses.isNotEmpty()){Text("Replay")}
+        if(tx.encodes&&tx.gate)OutlinedButton(onClick={send(c,"next",null)},enabled=enabled){Text("Send next code")}
     }
-    if(tx.encodes&&!tx.gate)tx.buttons.chunked(2).forEach{row->Row{row.forEach{b->TextButton(onClick={send(c,"button",b)},enabled=enabled){Text("TX ${b.label}")}}}}
+    if(tx.encodes&&!tx.gate)tx.buttons.chunked(2).forEach{row->Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){row.forEach{b->OutlinedButton(onClick={send(c,"button",b)},enabled=enabled){Text("TX ${b.label}")}}}}
     if(tx.encodes&&tx.gate&&tx.buttons.isNotEmpty()){
         var open by remember{mutableStateOf(false)}
         Box{
@@ -286,10 +302,11 @@ class MainActivity:ComponentActivity(){
         }
     }
     if(!tx.encodes&&c.decode.isNotBlank())Text("KAT cannot build this remote's codes (its key is not known): Replay only.",color=Dim,fontSize=11.sp)
+    if(c.pulses.isEmpty())Text("No saved pulses — import a RAW/FOB or capture one before Replay.",color=Dim,fontSize=11.sp)
     if(message.isNotBlank())Text(message,color=Green,fontSize=11.sp)
 }
 
-@Composable private fun LatestReception(c:Capture?,running:Boolean,offline:Boolean,open:(Capture)->Unit){
+@Composable private fun LatestReception(c:Capture?,running:Boolean,offline:Boolean,canTx:Boolean,send:(Capture,String,TxButton?)->Unit,open:(Capture)->Unit){
     Frame("LATEST RECEIVED SIGNAL",Modifier.fillMaxWidth().testTag("latest-reception")){
         if(c==null){
             Text(if(running||offline)"Waiting for a new signal…"else"Start reception for live monitoring",color=Dim,fontSize=12.sp)
@@ -297,8 +314,9 @@ class MainActivity:ComponentActivity(){
             Text(c.protocol,color=Green,fontSize=21.sp,fontWeight=FontWeight.Bold,maxLines=2,overflow=TextOverflow.Ellipsis)
             Text("${frequency(c.frequency)} · ${c.modulation} · ${time(c.time)}",color=Cyan,fontFamily=FontFamily.Monospace,fontSize=12.sp)
             Text("${c.pulses.size} pulses · ${c.source}",color=Dim,fontSize=12.sp)
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                Text("Every reception, including duplicates",color=Dim,fontSize=10.sp,modifier=Modifier.weight(1f))
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                Text("TX from Details or Replay",color=Dim,fontSize=10.sp,modifier=Modifier.weight(1f))
+                TextButton(onClick={send(c,"replay",null)},enabled=canTx&&c.pulses.isNotEmpty()){Text("Replay")}
                 TextButton(onClick={open(c)}){Text("Details")}
             }
         }
@@ -372,10 +390,10 @@ class MainActivity:ComponentActivity(){
     if(catalog)ProtocolCatalog{catalog=false}
     if(whatsNew)WhatsNew{whatsNew=false}
     LazyColumn(Modifier.testTag("settings-list"),verticalArrangement=Arrangement.spacedBy(14.dp),contentPadding=PaddingValues(bottom=30.dp)){
-        item{Text("Settings",fontSize=28.sp,fontWeight=FontWeight.Bold);Text("KAT controls · USB reception",color=Dim,fontSize=12.sp)}
+        item{Text("Settings",fontSize=28.sp,fontWeight=FontWeight.Bold);Text("KAT controls · USB RX + TX",color=Dim,fontSize=12.sp)}
         item{Frame("PROTOCOLS / KAT RX"){
             Text(if(NativeDecoder.available)"${NativeDecoder.protocols.size} native KAT receive decoders"else"Native core unavailable",color=Green,fontSize=15.sp)
-            Text("AUTO checks both AM and FM paths. The registry is KAT's; not every physical model has been verified. Transmit from a signal's details.",color=Dim,fontSize=12.sp)
+            Text("AUTO checks both AM and FM paths. The registry is KAT's; not every physical model has been verified. Transmit from a signal's details (Replay / encoders).",color=Dim,fontSize=12.sp)
             OutlinedButton(onClick={catalog=true}){Text("View supported protocols")}
         }}
         item{Frame("RADIO"){OutlinedTextField(frequency,{frequency=it},label={Text("Frequency (MHz)")},enabled=!running,singleLine=true,modifier=Modifier.fillMaxWidth());Choice("Sample rate",edit.sampleRate.toString(),listOf(2_000_000,4_000_000,8_000_000,10_000_000,16_000_000,20_000_000).map{it.toString()},!running){value->val rate=value.toInt();edit=edit.copy(sampleRate=rate,bandwidth=edit.bandwidth.coerceAtMost(Wire.bandwidths.last{it<=rate}))};Choice("LNA gain (dB)",edit.lna.toString(),(0..40 step 8).map{it.toString()},!running){edit=edit.copy(lna=it.toInt())};Choice("VGA gain (dB)",edit.vga.toString(),(0..62 step 2).map{it.toString()},!running){edit=edit.copy(vga=it.toInt())};Toggle("RF amplifier (AMP)",edit.amp,!running){edit=edit.copy(amp=it)};Choice("Filter bandwidth",edit.bandwidth.toString(),Wire.bandwidths.filter{it<=edit.sampleRate}.map{it.toString()},!running){edit=edit.copy(bandwidth=it.toInt())};Choice("Demodulation",edit.modulation,listOf("AUTO","AM","FM"),!running){edit=edit.copy(modulation=it)}}}
@@ -389,13 +407,13 @@ class MainActivity:ComponentActivity(){
             Toggle("Bias-Tee (~4.5 V DC)",edit.rtlBiasTee,!running){edit=edit.copy(rtlBiasTee=it)}
             Text("Direct USB OTG for RTL2832U dongles with R820T / R820T2 / R828D tuners (including RTL-SDR Blog V3/V4). Keep Bias-Tee OFF unless powering an active LNA/antenna; DC-shorted antennas may damage the dongle.",color=Dim,fontSize=11.sp)
         }}
-        item{Frame("TRANSMIT"){Choice("TX power",txPowerLabel(edit.txVga,edit.txAmp),TX_POWER_STEPS.map{(g,a)->txPowerLabel(g,a)},!running){label->TX_POWER_STEPS.firstOrNull{(g,a)->txPowerLabel(g,a)==label}?.let{(g,a)->edit=edit.copy(txVga=g,txAmp=a)}};Text("Replay, Send next code and the car and gate buttons (in a signal's details) transmit through the HackRF with this TX gain and RF amplifier, as desktop KAT does. Receiving pauses for a transmission. Transmit only to systems you own or may test.",color=Dim,fontSize=11.sp)}}
+        item{Frame("TRANSMIT"){Choice("TX power (HackRF)",txPowerLabel(edit.txVga,edit.txAmp),TX_POWER_STEPS.map{(g,a)->txPowerLabel(g,a)},!running){label->TX_POWER_STEPS.firstOrNull{(g,a)->txPowerLabel(g,a)==label}?.let{(g,a)->edit=edit.copy(txVga=g,txAmp=a)}};Text("From a signal's details: Replay, Send next code, and car/gate buttons. Prefer HackRF (IQ, this TX gain/amp); else Flipper Zero (RAW .sub on its SD + tx_from_file). Receiving pauses for a transmission. RTL-SDR cannot TX. Transmit only to systems you own or may test.",color=Dim,fontSize=11.sp)}}
         item{Frame("FREQUENCY HOPPING"){Toggle("Hop",edit.hopping,!running){edit=edit.copy(hopping=it)};OutlinedTextField(edit.hopFrequencies,{edit=edit.copy(hopFrequencies=it)},label={Text("Frequencies in MHz, separated by commas")},enabled=!running,modifier=Modifier.fillMaxWidth());NumberField("Time per frequency (ms)",edit.hopDwellMs,!running){edit=edit.copy(hopDwellMs=it)};Text("Hop continuously cycles through the list at the set interval, without waiting for a signal to end. A transmission crossing a hop may be incomplete. IQ recording uses one fixed frequency.",color=Dim,fontSize=11.sp)}}
         item{Frame("SIGNAL / DETECTION"){Text("Original KAT DSP: carrier detection, channel filtering, adaptive AM/FM thresholds and pulse extraction. Bursts close after 80 ms of silence. Legacy manual detector settings do not control this pipeline.",color=Dim,fontSize=12.sp);Toggle("Show unknown signals",edit.showUnknown,!running){edit=edit.copy(showUnknown=it)};Toggle("Merge duplicates",edit.ignoreDuplicates,!running){edit=edit.copy(ignoreDuplicates=it)}}}
         item{Frame("SESSION / ARCHIVE"){NumberField("Maximum captures (0 = keep all)",edit.maxCaptures,!running){edit=edit.copy(maxCaptures=it)};NumberField("IQ quota (MB)",edit.recordingQuotaMb,!running){edit=edit.copy(recordingQuotaMb=it)};Toggle("Save session automatically",edit.autosave,!running){edit=edit.copy(autosave=it)};Toggle("Include RAW pulses in JSON export",edit.includeRaw,!running){edit=edit.copy(includeRaw=it)};Toggle("Keep screen on",edit.keepScreen,!running){edit=edit.copy(keepScreen=it)};NumberField("Signal text size",edit.fontSize,!running){edit=edit.copy(fontSize=it)}}}
         item{Button(onClick=::save,enabled=!running,modifier=Modifier.fillMaxWidth()){Text("Save settings")};OutlinedButton(onClick=import,enabled=!running,modifier=Modifier.fillMaxWidth()){Text("Import KAT config.ini / RAW / FOB")};if(running)Text("Stop RX to change settings.",color=Cyan)}
         item{Frame("THANK YOU",Modifier.testTag("kara-thanks")){Text("Thank you, Kara, for supporting me in developing the Android app.",color=Green,fontSize=15.sp);Text("— CooKie",color=Dim,fontSize=12.sp)}}
-        item{Frame("ABOUT"){OutlinedButton(onClick={whatsNew=true}){Text("What's new")};Text("KAT Mobile RX ${BuildConfig.VERSION_NAME}\nReceive core: KAT ${BuildConfig.KAT_CORE}\nRadios: HackRF (RX + TX) · RTL-SDR R820T/R820T2/R828D (RX only) · Flipper Zero (RX + TX, its command line)\nConnection: Android USB Host, no root or external driver required.",fontSize=12.sp,color=Dim);Text("${NativeDecoder.protocols.size} native KAT receive decoders, plus Nexus/TFA and Rubicson/Solight sensors. A format match does not confirm a manufacturer; not every physical model has been verified.",fontSize=12.sp,color=Dim);Text("KAT's receive core identifies each signal, and KAT's encoders send Replay, Send next code and the car and gate buttons through the HackRF or a Flipper Zero (a signal's details, Transmit). Key recovery is not part of the app. Imported FOB metadata is preserved.",fontSize=12.sp,color=Dim);Text("Data stays on this device. Sessions use Android Keystore encryption; IQ recordings are stored in app-private storage. No network permission.",fontSize=12.sp,color=Dim);Text("KAT source: BSD-3-Clause, © 2026 .kara. Embedded RTL-SDR control driver adapted from rtl-sdr-rs (MPL-2.0). Original license notices are included in the project and APK.",fontSize=11.sp,color=Dim)}}
+        item{Frame("ABOUT"){OutlinedButton(onClick={whatsNew=true}){Text("What's new")};Text("KAT Mobile ${BuildConfig.VERSION_NAME} · RX + TX\nCore: KAT ${BuildConfig.KAT_CORE}\nRadios: HackRF (RX + TX) · RTL-SDR R820T/R820T2/R828D (RX only) · Flipper Zero (RX + TX, command line)\nConnection: Android USB Host, no root or external driver required.",fontSize=12.sp,color=Dim);Text("${NativeDecoder.protocols.size} native KAT receive decoders, plus Nexus/TFA and Rubicson/Solight sensors. A format match does not confirm a manufacturer; not every physical model has been verified.",fontSize=12.sp,color=Dim);Text("KAT identifies each signal; Replay and KAT's encoders transmit through a HackRF or Flipper Zero (signal details → Transmit). Key recovery and Flipper keystore push are not part of the app. Imported FOB metadata is preserved.",fontSize=12.sp,color=Dim);Text("Data stays on this device. Sessions use Android Keystore encryption; IQ recordings are stored in app-private storage. No network permission.",fontSize=12.sp,color=Dim);Text("KAT source: BSD-3-Clause, © 2026 .kara. Embedded RTL-SDR control driver adapted from rtl-sdr-rs (MPL-2.0). Original license notices are included in the project and APK.",fontSize=11.sp,color=Dim)}}
     }
 }
 
@@ -416,8 +434,8 @@ class MainActivity:ComponentActivity(){
         Text("RTL-SDR over USB OTG",color=Green,fontWeight=FontWeight.Bold)
         Text("Direct receive-only support for RTL2832U dongles with R820T, R820T2 and R828D tuners (including RTL-SDR Blog V3/V4) over Android's USB Host API — no root and no external driver app required. Includes live CU8 spectrum/waterfall, frequency hopping, .cu8 IQ recording, auto/manual tuner gain, PPM correction and optional bias-tee.")
         Text("1.30.0",color=Dim,fontWeight=FontWeight.Bold)
-        Text("Transmit",color=Green,fontWeight=FontWeight.Bold)
-        Text("KAT Mobile transmits through the HackRF, as KAT does. Replay sends a capture's pulses; a car remote's Lock, Unlock, Trunk and Panic and a gate remote's Send next code and buttons come from KAT's encoders, and a rolling code's counter advances with every press. Receiving pauses for a transmission; TX power is in Settings.")
+        Text("Transmit (HackRF + Flipper)",color=Green,fontWeight=FontWeight.Bold)
+        Text("KAT Mobile transmits like desktop KAT: Replay sends a capture's pulses; car Lock/Unlock/Trunk/Panic and gate Send next code / buttons use KAT's encoders (rolling counter advances). Prefer HackRF (IQ, TX power in Settings); else Flipper Zero writes a RAW .sub and plays it (tx_from_file). Receiving pauses for TX. RTL-SDR stays receive-only.")
         Text("KAT 1.30.0 receive core",color=Green,fontWeight=FontWeight.Bold)
         Text("KAT Mobile's version now follows KAT's: that release's receive core was KAT 1.30.0's, with KAT's decoders, its encoders, and KAT's embedded keys, which it now loads at start as KAT does: the Kia V3/V4, V5 and V6, VAG, PSA, Ford V1, BMW V3 and Audi V3 decoders decrypt with them.")
         Text("KAT's official Android app",color=Green,fontWeight=FontWeight.Bold)
@@ -432,7 +450,7 @@ class MainActivity:ComponentActivity(){
         Text("Monitoring and capture compatibility",color=Green,fontWeight=FontWeight.Bold)
         Text("Grouped history, the latest-reception panel, all saved RAW pulses and FOB/SUB/JSON export are retained. Fixed-dwell hopping runs independently of signal detection; a hop can interrupt a transmission.")
         Text("Android scope",color=Green,fontWeight=FontWeight.Bold)
-        Text("This is a receive-only Android adaptation. Desktop TX/replay, key recovery, per-remote Nissan tagging, additional radio drivers and terminal tools are not Android features. Existing FOB metadata is preserved.")
+        Text("RX + TX over USB OTG (HackRF, Flipper; RTL-SDR RX only). Key recovery, Flipper hitag2_keys push, per-remote Nissan tagging, BLE Flipper and desktop terminal tools are not Android features. Existing FOB metadata is preserved.")
         Text("Thanks, Kara",color=Green,fontWeight=FontWeight.Bold)
         Text("Thank you, Kara, for supporting me in developing the Android app. — CooKie")
     }},confirmButton={TextButton(onClick=close){Text("Close")}})

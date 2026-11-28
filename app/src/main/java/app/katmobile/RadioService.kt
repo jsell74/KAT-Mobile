@@ -187,8 +187,10 @@ class RadioService:Service() {
         val open=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val stop=PendingIntent.getService(this,1,Intent(this,RadioService::class.java).setAction("STOP"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val label=Hub.status.value.radioKind?.label?:"USB"
-        return Notification.Builder(this,"radio").setSmallIcon(R.drawable.ic_radio).setContentTitle("KAT Mobile · RX ($label)")
-            .setContentText("${"%.3f".format(Hub.status.value.frequency/1e6)} MHz · $label reception")
+        val tx=Hub.status.value.transmitting
+        return Notification.Builder(this,"radio").setSmallIcon(R.drawable.ic_radio)
+            .setContentTitle(if(tx)"KAT Mobile · TX ($label)"else"KAT Mobile · RX ($label)")
+            .setContentText(if(tx)Hub.txMessage.value.ifBlank{"Transmitting…"}else"${"%.3f".format(Hub.status.value.frequency/1e6)} MHz · $label reception")
             .setContentIntent(open).setOngoing(true).addAction(Notification.Action.Builder(null,"Stop",stop).build()).build()
     }
     private fun startReceiver(name:String){
